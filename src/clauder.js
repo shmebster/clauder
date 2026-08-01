@@ -12,7 +12,8 @@
  * All arguments are forwarded directly to the `claude` binary.
  *
  * Environment variables:
- *   CLAUDE_BIN              Path to the claude binary (default: 'claude').
+ *   CLAUDE_BIN              Path to the claude binary (default: auto-detected,
+ *                           falling back to 'claude').
  *   CLAUDER_CONTINUATION    The message to send after a limit is detected
  *                           (default: 'continue').
  *   CLAUDER_EXTRA_WAIT_MS   Additional milliseconds to wait on top of the
@@ -23,10 +24,41 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 const { detectLimit } = require('./limitDetector');
 const { sendContinuation } = require('./messageHandler');
+const { detectClaude } = require('./claudeDetector');
 
-const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
 const CONTINUATION_MSG = process.env.CLAUDER_CONTINUATION || 'continue';
 const EXTRA_WAIT_MS = parseInt(process.env.CLAUDER_EXTRA_WAIT_MS || '0', 10);
+
+// Automatically locate the installed claude CLI so we can show usage info
+// and spawn the correct binary. Falls back to the raw CLAUDE_BIN/'claude'
+// command if detection fails, so PATH resolution by the OS still gets a
+// chance to work.
+const claudeInfo = detectClaude();
+const CLAUDE_BIN = claudeInfo.found ? claudeInfo.path : process.env.CLAUDE_BIN || 'claude';
+
+/**
+ * Prints a short startup banner with the detected claude binary/version and
+ * the current clauder configuration, so the user has visibility into what
+ * will run before the session starts.
+ */
+function printStartupBanner() {
+  const lines = ['[clauder] Claude Code usage-limit wrapper'];
+
+  if (claudeInfo.found) {
+    lines.push(`[clauder] Detected claude binary: ${claudeInfo.path}`);
+    lines.push(`[clauder] Claude version: ${claudeInfo.version || 'unknown'}`);
+  } else {
+    lines.push('[clauder] Could not automatically detect an installed "claude" CLI.');
+    lines.push('[clauder] Set CLAUDE_BIN to its full path, or install claude and add it to PATH.');
+  }
+
+  lines.push(`[clauder] Continuation message: "${CONTINUATION_MSG}"`);
+  lines.push(`[clauder] Extra wait: ${EXTRA_WAIT_MS}ms`);
+
+  process.stderr.write(lines.join('\n') + '\n');
+}
+
+printStartupBanner();
 
 // Forward all CLI args to claude.
 const args = process.argv.slice(2);
