@@ -34,6 +34,7 @@ const {
   describeWeekly,
   formatClockTime,
   formatDuration,
+  formatTimestamp,
   hasSubscriptionLimits,
 } = require('./session');
 
@@ -122,12 +123,14 @@ function parseArgs(argv, env = process.env) {
 }
 
 /**
- * Writes a status line to stderr, keeping stdout clean for claude's reply.
+ * Writes a timestamped status line to stderr, keeping stdout clean for
+ * claude's reply. The timestamp matters because clauder is typically run from
+ * cron with its output appended to a log file.
  *
  * @param {string} message
  */
 function log(message) {
-  process.stderr.write(`[clauder] ${message}\n`);
+  process.stderr.write(`[${formatTimestamp()}] [clauder] ${message}\n`);
 }
 
 /**

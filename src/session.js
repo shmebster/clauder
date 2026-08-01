@@ -80,16 +80,39 @@ function formatDuration(ms) {
 }
 
 /**
- * Formats an epoch timestamp as a local wall-clock time (`14:09`).
+ * @param {number} value
+ * @returns {string}
+ */
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+/**
+ * Formats an epoch timestamp as a local wall-clock time (`20:40`).
+ *
+ * A fixed 24-hour format rather than a locale-dependent one, so it lines up
+ * with the timestamps clauder prefixes its log lines with.
  *
  * @param {number} epochMs
  * @returns {string}
  */
 function formatClockTime(epochMs) {
-  return new Date(epochMs).toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const date = new Date(epochMs);
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * Formats an epoch timestamp as a sortable local `2026-08-01 20:40:03`, used
+ * to prefix log lines so scheduled runs are readable in a log file.
+ *
+ * @param {number} [epochMs]
+ * @returns {string}
+ */
+function formatTimestamp(epochMs = Date.now()) {
+  const date = new Date(epochMs);
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${day} ${time}`;
 }
 
 module.exports = {
@@ -97,6 +120,7 @@ module.exports = {
   describeWeekly,
   formatClockTime,
   formatDuration,
+  formatTimestamp,
   hasSubscriptionLimits,
   readLimit,
 };

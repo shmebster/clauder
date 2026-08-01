@@ -10,17 +10,20 @@ one. If a window is already running, it says so and exits without spending anyth
 
 ```bash
 $ clauder
-[clauder] usage data live from the usage API
-[clauder] no 5-hour window is running.
-[clauder] sending "hi" to haiku via /Users/you/.local/bin/claude
+[2026-08-01 15:42:07] [clauder] usage data live from the usage API
+[2026-08-01 15:42:07] [clauder] no 5-hour window is running.
+[2026-08-01 15:42:07] [clauder] sending "hi" to haiku via /Users/you/.local/bin/claude
 Hello! How can I help you today?
 
 $ clauder
-[clauder] usage data live from the usage API
-[clauder] 5-hour window is already running: 3% used, resets at 08:40 PM (in 4h 58m).
+[2026-08-01 15:42:19] [clauder] usage data live from the usage API
+[2026-08-01 15:42:19] [clauder] 5-hour window is already running: 3% used, resets at 20:40 (in 4h 57m).
 $ echo $?
 10
 ```
+
+Status lines go to stderr and carry a local timestamp, so a scheduled run reads cleanly in a log
+file. claude's own reply goes to stdout untouched.
 
 ---
 
@@ -45,7 +48,7 @@ snapshot Claude Code caches in `~/.claude.json` under `cachedUsageUtilization` a
 it is:
 
 ```
-[clauder] usage data from Claude Code's local cache, 4h 52m old (usage request failed with HTTP 401)
+[2026-08-01 15:42:31] [clauder] usage data from Claude Code's local cache, 4h 52m old (usage request failed with HTTP 401)
 ```
 
 Treat that answer as a hint rather than a fact — a window may have opened since the cache was

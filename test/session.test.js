@@ -6,7 +6,9 @@ const assert = require('node:assert/strict');
 const {
   describeSession,
   describeWeekly,
+  formatClockTime,
   formatDuration,
+  formatTimestamp,
   hasSubscriptionLimits,
   readLimit,
 } = require('../src/session');
@@ -108,6 +110,27 @@ describe('session', () => {
 
     it('clamps negative durations to zero', () => {
       assert.equal(formatDuration(-5000), '0s');
+    });
+  });
+
+  // These build their input from local date components, so the expectations
+  // hold in any timezone.
+  describe('formatClockTime', () => {
+    it('formats a zero-padded 24-hour time', () => {
+      assert.equal(formatClockTime(new Date(2026, 7, 1, 20, 40, 3).getTime()), '20:40');
+      assert.equal(formatClockTime(new Date(2026, 7, 1, 9, 5, 0).getTime()), '09:05');
+      assert.equal(formatClockTime(new Date(2026, 7, 1, 0, 0, 0).getTime()), '00:00');
+    });
+  });
+
+  describe('formatTimestamp', () => {
+    it('formats a sortable local date and time', () => {
+      assert.equal(formatTimestamp(new Date(2026, 7, 1, 20, 40, 3).getTime()), '2026-08-01 20:40:03');
+      assert.equal(formatTimestamp(new Date(2026, 11, 9, 9, 5, 7).getTime()), '2026-12-09 09:05:07');
+    });
+
+    it('defaults to now', () => {
+      assert.match(formatTimestamp(), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     });
   });
 });
