@@ -1,0 +1,25 @@
+{
+  "name": "clauder",
+  "version": "1.0.0",
+  "description": "A wrapper for Claude Code CLI that monitors usage limits and automatically sends continuation messages to reset them.",
+  "main": "src/clauder.js",
+  "bin": {
+    "clauder": "src/clauder.js"
+  },
+  "scripts": {
+    "start": "node src/clauder.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "anthropic",
+    "usage-limit",
+    "automation"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
