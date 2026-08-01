@@ -6,10 +6,11 @@ A thin wrapper around the [Claude Code](https://docs.anthropic.com/en/docs/claud
 
 ## How it works
 
-1. `clauder` spawns the `claude` binary and forwards all your CLI arguments to it.
-2. It monitors every line of stdout/stderr for known limit patterns (usage limit, rate limit, overloaded, context window full, etc.).
-3. When a limit is detected it waits for a configurable delay and then writes a continuation message (default: `continue`) to Claude Code's stdin.
-4. The session resumes automatically — no manual interaction needed.
+1. `clauder` automatically detects the installed `claude` CLI — checking `CLAUDE_BIN`, your `PATH`, and common install locations — and prints a short startup banner with the detected binary path, version, and current configuration.
+2. It spawns the `claude` binary and forwards all your CLI arguments to it.
+3. It monitors every line of stdout/stderr for known limit patterns (usage limit, rate limit, overloaded, context window full, etc.).
+4. When a limit is detected it waits for a configurable delay and then writes a continuation message (default: `continue`) to Claude Code's stdin.
+5. The session resumes automatically — no manual interaction needed.
 
 ---
 
@@ -54,9 +55,19 @@ clauder -p "refactor src/utils.js and add tests"
 
 | Environment variable    | Default      | Description |
 |-------------------------|--------------|-------------|
-| `CLAUDE_BIN`            | `claude`     | Path to the `claude` binary. |
+| `CLAUDE_BIN`            | auto-detected (falls back to `claude`) | Path to the `claude` binary. If unset, clauder searches `PATH` and common install locations automatically. |
 | `CLAUDER_CONTINUATION`  | `continue`   | Message written to stdin when a limit is detected. |
 | `CLAUDER_EXTRA_WAIT_MS` | `0`          | Extra milliseconds to add on top of the per-limit default wait. |
+
+### Automatic claude detection
+
+On every run, `clauder` looks for the installed `claude` CLI in this order:
+
+1. `CLAUDE_BIN`, if it is set to a path.
+2. The directories listed in your `PATH`.
+3. Common install locations (`~/.claude/local`, `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`).
+
+If found, it prints the detected binary path and version (via `claude --version`) along with the current configuration before starting the session. If it can't be found, a warning is printed and clauder still attempts to run `claude` from `PATH` as a fallback.
 
 ### Example
 
