@@ -1,0 +1,117 @@
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { getUsage, readCachedUsage } = require('../src/usage');
+
+let tmpDir;
+
+function writeConfig(contents) {
+  const filePath = path.join(tmpDir, 'claude.json');
+  fs.writeFileSync(filePath, typeof contents === 'string' ? contents : JSON.stringify(contents));
+  return filePath;
+}
+
+const SAMPLE_UTILIZATION = {
+  five_hour: { utilization: 91, resets_at: '2026-08-01T11:09:59.164230+00:00' },
+  seven_day: { utilization: 62, resets_at: '2026-08-03T13:59:59.164260+00:00' },
+};
+
+describe('usage', () => {
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clauder-usage-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('readCachedUsage', () => {
+    it('returns null when the config file does not exist', () => {
+      assert.equal(readCachedUsage(path.join(tmpDir, 'missing.json')), null);
+    });
+
+    it('returns null for malformed JSON', () => {
+      assert.equal(readCachedUsage(writeConfig('{ not json')), null);
+    });
+
+    it('returns null when cachedUsageUtilization is absent', () => {
+      assert.equal(readCachedUsage(writeConfig({ numStartups: 3 })), null);
+    });
+
+    it('reads the cached utilization and its timestamp', () => {
+      const filePath = writeConfig({
+        cachedUsageUtilization: {
+          fetchedAtMs: 1785571841101,
+          accountUuid: 'dcf9ef7b-7606-42fd-bd4d-0151f2b63062',
+          utilization: SAMPLE_UTILIZATION,
+        },
+      });
+
+      assert.deepEqual(readCachedUsage(filePath), {
+        utilization: SAMPLE_UTILIZATION,
+        fetchedAtMs: 1785571841101,
+      });
+    });
+
+    it('tolerates a missing fetchedAtMs', () => {
+      const filePath = writeConfig({
+        cachedUsageUtilization: { utilization: SAMPLE_UTILIZATION },
+      });
+      assert.equal(readCachedUsage(filePath).fetchedAtMs, null);
+    });
+  });
+
+  describe('getUsage', () => {
+    it('prefers live data when a token is available', async () => {
+      const result = await getUsage({
+        getToken: () => 'token',
+        fetchLive: async () => SAMPLE_UTILIZATION,
+        readCache: () => assert.fail('cache should not be consulted'),
+      });
+
+      assert.equal(result.source, 'api');
+      assert.equal(result.error, null);
+      assert.deepEqual(result.utilization, SAMPLE_UTILIZATION);
+    });
+
+    it('falls back to the cache when the live request fails', async () => {
+      const result = await getUsage({
+        getToken: () => 'expired',
+        fetchLive: async () => {
+          throw new Error('usage request failed with HTTP 401');
+        },
+        readCache: () => ({ utilization: SAMPLE_UTILIZATION, fetchedAtMs: 1785571841101 }),
+      });
+
+      assert.equal(result.source, 'cache');
+      assert.equal(result.fetchedAtMs, 1785571841101);
+      assert.match(result.error, /401/);
+    });
+
+    it('falls back to the cache when no token can be found', async () => {
+      const result = await getUsage({
+        getToken: () => null,
+        fetchLive: async () => assert.fail('should not fetch without a token'),
+        readCache: () => ({ utilization: SAMPLE_UTILIZATION, fetchedAtMs: 1 }),
+      });
+
+      assert.equal(result.source, 'cache');
+      assert.match(result.error, /no OAuth credentials/);
+    });
+
+    it('returns null when neither source yields data', async () => {
+      const result = await getUsage({
+        getToken: () => null,
+        fetchLive: async () => assert.fail('should not fetch without a token'),
+        readCache: () => null,
+      });
+
+      assert.equal(result, null);
+    });
+  });
+});

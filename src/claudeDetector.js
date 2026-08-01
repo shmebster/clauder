@@ -66,9 +66,13 @@ function isExecutableFile(filePath) {
  *   3. A set of well-known install locations (Anthropic installer, Homebrew,
  *      npm global, etc.).
  *
+ * @param {object} [options]
+ * @param {string[]} [options.dirs] - Directories to search, overriding both
+ *   PATH and the well-known locations. Tests use this to stay off the real
+ *   filesystem's claude installs.
  * @returns {string | null} Absolute path to the claude binary, or null if not found.
  */
-function findClaudeBinary() {
+function findClaudeBinary({ dirs } = {}) {
   const envBin = process.env.CLAUDE_BIN;
   const looksLikePath = envBin && (envBin.includes('/') || envBin.includes(path.sep));
 
@@ -78,7 +82,7 @@ function findClaudeBinary() {
 
   const names = envBin ? [envBin, ...binaryNames()] : binaryNames();
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  const searchDirs = [...pathDirs, ...candidateDirectories()];
+  const searchDirs = dirs ?? [...pathDirs, ...candidateDirectories()];
 
   for (const dir of searchDirs) {
     for (const name of names) {
@@ -115,10 +119,11 @@ function getClaudeVersion(binaryPath) {
 /**
  * Detects the installed claude CLI and gathers basic info about it.
  *
+ * @param {object} [options] - Forwarded to {@link findClaudeBinary}.
  * @returns {{ found: boolean, path: string | null, version: string | null }}
  */
-function detectClaude() {
-  const binaryPath = findClaudeBinary();
+function detectClaude(options) {
+  const binaryPath = findClaudeBinary(options);
   if (!binaryPath) {
     return { found: false, path: null, version: null };
   }

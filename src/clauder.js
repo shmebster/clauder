@@ -2,123 +2,261 @@
 'use strict';
 
 /**
- * clauder — A wrapper for the Claude Code CLI that automatically handles
- * usage and rate limits by sending a continuation message when a limit is
- * detected in the output.
+ * clauder — starts your Claude.ai 5-hour session window on demand.
+ *
+ * Claude subscriptions meter usage in 5-hour windows that open with your first
+ * message and then run on a fixed clock. clauder lets you decide when that
+ * clock starts: it checks whether a window is currently open and, if not,
+ * sends one short message (default: `hi` to Haiku) to open one. If a window is
+ * already running it just reports the state and exits without spending
+ * anything.
  *
  * Usage:
- *   clauder [claude options and arguments]
+ *   clauder [options] [prompt...]
  *
- * All arguments are forwarded directly to the `claude` binary.
+ * Options:
+ *   --check, --status   Report the window state and exit; never send anything.
+ *   --model <alias>     Model to send the message to (default: haiku).
+ *   --force             Send even when a window is already open.
+ *   -h, --help          Show usage.
  *
- * Environment variables:
- *   CLAUDE_BIN              Path to the claude binary (default: auto-detected,
- *                           falling back to 'claude').
- *   CLAUDER_CONTINUATION    The message to send after a limit is detected
- *                           (default: 'continue').
- *   CLAUDER_EXTRA_WAIT_MS   Additional milliseconds to wait on top of the
- *                           per-limit default (default: 0).
+ * Exit codes:
+ *   0   Message sent (or --check found no open window).
+ *   10  A 5-hour window is already open; nothing was sent.
+ *   1   Error — `claude` not found, or usage state could not be determined.
  */
 
 const { spawn } = require('child_process');
-const readline = require('readline');
-const { detectLimit } = require('./limitDetector');
-const { sendContinuation } = require('./messageHandler');
 const { detectClaude } = require('./claudeDetector');
+const { getUsage } = require('./usage');
+const {
+  describeSession,
+  describeWeekly,
+  formatClockTime,
+  formatDuration,
+  hasSubscriptionLimits,
+} = require('./session');
 
-const CONTINUATION_MSG = process.env.CLAUDER_CONTINUATION || 'continue';
-const EXTRA_WAIT_MS = parseInt(process.env.CLAUDER_EXTRA_WAIT_MS || '0', 10);
+const DEFAULT_PROMPT = 'hi';
+const DEFAULT_MODEL = 'haiku';
 
-// Automatically locate the installed claude CLI so we can show usage info
-// and spawn the correct binary. Falls back to the raw CLAUDE_BIN/'claude'
-// command if detection fails, so PATH resolution by the OS still gets a
-// chance to work.
-const claudeInfo = detectClaude();
-const CLAUDE_BIN = claudeInfo.found ? claudeInfo.path : process.env.CLAUDE_BIN || 'claude';
+const EXIT_OK = 0;
+const EXIT_ERROR = 1;
+const EXIT_WINDOW_ACTIVE = 10;
 
-/**
- * Prints a short startup banner with the detected claude binary/version and
- * the current clauder configuration, so the user has visibility into what
- * will run before the session starts.
- */
-function printStartupBanner() {
-  const lines = ['[clauder] Claude Code usage-limit wrapper'];
+const HELP = `clauder — start your Claude.ai 5-hour session window on demand.
 
-  if (claudeInfo.found) {
-    lines.push(`[clauder] Detected claude binary: ${claudeInfo.path}`);
-    lines.push(`[clauder] Claude version: ${claudeInfo.version || 'unknown'}`);
-  } else {
-    lines.push('[clauder] Could not automatically detect an installed "claude" CLI.');
-    lines.push('[clauder] Set CLAUDE_BIN to its full path, or install claude and add it to PATH.');
-  }
+Usage:
+  clauder [options] [prompt...]
 
-  lines.push(`[clauder] Continuation message: "${CONTINUATION_MSG}"`);
-  lines.push(`[clauder] Extra wait: ${EXTRA_WAIT_MS}ms`);
+Options:
+  --check, --status   Report the 5-hour window state and exit; send nothing.
+  --model <alias>     Model to send the message to (default: ${DEFAULT_MODEL}).
+  --force             Send even when a window is already open.
+  -h, --help          Show this help.
 
-  process.stderr.write(lines.join('\n') + '\n');
-}
+Anything that is not an option is joined into the prompt. With no prompt,
+clauder sends "${DEFAULT_PROMPT}".
 
-printStartupBanner();
+Environment:
+  CLAUDE_BIN                Path to the claude binary (default: auto-detected).
+  CLAUDER_MODEL             Default model, overridden by --model.
+  CLAUDE_CODE_OAUTH_TOKEN   OAuth token to use instead of reading the keychain.
 
-// Forward all CLI args to claude.
-const args = process.argv.slice(2);
-
-const child = spawn(CLAUDE_BIN, args, {
-  // Inherit stdin so the user can still type interactively.
-  // stdout and stderr are piped so we can inspect them for limit messages.
-  stdio: ['pipe', 'pipe', 'pipe'],
-  env: process.env,
-});
-
-// Track whether we are already waiting to send a continuation so we don't
-// schedule multiple overlapping continuations for the same limit event.
-let continuationPending = false;
+Exit codes:
+  0   Message sent, or --check found no open window.
+  10  A 5-hour window is already open; nothing was sent.
+  1   Error.`;
 
 /**
- * Processes a single line of output, forwards it to the appropriate process
- * stream, and schedules a continuation if a limit is detected.
+ * Parses clauder's own arguments. Everything that is not a recognized option
+ * becomes part of the prompt.
  *
- * @param {string} line
- * @param {NodeJS.WriteStream} dest - process.stdout or process.stderr
+ * @param {string[]} argv
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ check: boolean, force: boolean, help: boolean, model: string, prompt: string, error: string | null }}
  */
-function handleLine(line, dest) {
-  dest.write(line + '\n');
+function parseArgs(argv, env = process.env) {
+  const result = {
+    check: false,
+    force: false,
+    help: false,
+    model: env.CLAUDER_MODEL || DEFAULT_MODEL,
+    prompt: '',
+    error: null,
+  };
+  const promptParts = [];
 
-  if (continuationPending) return;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
 
-  const result = detectLimit(line);
-  if (result.matched) {
-    continuationPending = true;
-    const totalWait = result.waitMs + EXTRA_WAIT_MS;
-
-    sendContinuation({
-      stdin: child.stdin,
-      limitType: result.type,
-      waitMs: totalWait,
-      message: CONTINUATION_MSG,
-    }).then(() => {
-      continuationPending = false;
-    });
+    switch (arg) {
+      case '--check':
+      case '--status':
+        result.check = true;
+        break;
+      case '--force':
+        result.force = true;
+        break;
+      case '-h':
+      case '--help':
+        result.help = true;
+        break;
+      case '--model': {
+        const value = argv[i + 1];
+        if (!value || value.startsWith('-')) {
+          result.error = '--model requires a value';
+          return result;
+        }
+        result.model = value;
+        i += 1;
+        break;
+      }
+      default:
+        promptParts.push(arg);
+    }
   }
+
+  result.prompt = promptParts.join(' ').trim() || DEFAULT_PROMPT;
+  return result;
 }
 
-// Pipe user's stdin to the child process.
-process.stdin.pipe(child.stdin);
+/**
+ * Writes a status line to stderr, keeping stdout clean for claude's reply.
+ *
+ * @param {string} message
+ */
+function log(message) {
+  process.stderr.write(`[clauder] ${message}\n`);
+}
 
-// Read child stdout line-by-line so we can inspect each line.
-const stdoutRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-stdoutRl.on('line', (line) => handleLine(line, process.stdout));
+/**
+ * Renders how the usage numbers were obtained, so a stale answer is never
+ * mistaken for a live one.
+ *
+ * @param {{ source: 'api' | 'cache', fetchedAtMs: number | null, error: string | null }} usage
+ * @param {number} now
+ * @returns {string}
+ */
+function describeSource(usage, now) {
+  if (usage.source === 'api') return 'live from the usage API';
 
-// Read child stderr line-by-line as well (some limit messages arrive on stderr).
-const stderrRl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
-stderrRl.on('line', (line) => handleLine(line, process.stderr));
+  const age =
+    usage.fetchedAtMs === null ? 'unknown age' : `${formatDuration(now - usage.fetchedAtMs)} old`;
+  return `from Claude Code's local cache, ${age}${usage.error ? ` (${usage.error})` : ''}`;
+}
 
-// Forward the child's exit code.
-child.on('close', (code) => {
-  process.exitCode = code ?? 0;
-});
+/**
+ * Sends the prompt through the claude CLI, which opens the 5-hour window.
+ *
+ * @param {string} binary
+ * @param {string} prompt
+ * @param {string} model
+ * @returns {Promise<number>} The child's exit code.
+ */
+function sendPrompt(binary, prompt, model) {
+  return new Promise((resolve) => {
+    const child = spawn(binary, ['-p', prompt, '--model', model, '--no-session-persistence'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: process.env,
+    });
 
-child.on('error', (err) => {
-  process.stderr.write(`[clauder] Failed to start claude: ${err.message}\n`);
-  process.exitCode = 1;
-});
+    child.on('error', (err) => {
+      log(`failed to run claude: ${err.message}`);
+      resolve(EXIT_ERROR);
+    });
+    child.on('close', (code) => resolve(code ?? EXIT_OK));
+  });
+}
+
+/**
+ * @param {string[]} argv
+ * @returns {Promise<number>} Process exit code.
+ */
+async function main(argv) {
+  const options = parseArgs(argv);
+
+  if (options.error) {
+    log(options.error);
+    process.stderr.write(`${HELP}\n`);
+    return EXIT_ERROR;
+  }
+
+  if (options.help) {
+    process.stdout.write(`${HELP}\n`);
+    return EXIT_OK;
+  }
+
+  const claude = detectClaude();
+  if (!claude.found && !options.check) {
+    log('could not find the "claude" CLI. Set CLAUDE_BIN or add it to PATH.');
+    return EXIT_ERROR;
+  }
+
+  const usage = await getUsage();
+  if (!usage) {
+    log('could not determine usage state: no live data and no local cache.');
+    log('Log in with `claude` first, or set CLAUDE_CODE_OAUTH_TOKEN.');
+    return EXIT_ERROR;
+  }
+
+  const now = Date.now();
+
+  if (!hasSubscriptionLimits(usage.utilization)) {
+    log('no Claude.ai subscription limits reported for this account — nothing to warm up.');
+    return EXIT_ERROR;
+  }
+
+  log(`usage data ${describeSource(usage, now)}`);
+
+  const session = describeSession(usage.utilization, now);
+
+  if (session.active) {
+    const used = session.percent === null ? 'unknown usage' : `${Math.round(session.percent)}% used`;
+    log(
+      `5-hour window is already running: ${used}, resets at ${formatClockTime(session.resetsAtMs)} ` +
+        `(in ${formatDuration(session.resetsAtMs - now)}).`,
+    );
+  } else {
+    log('no 5-hour window is running.');
+  }
+
+  if (options.check) return session.active ? EXIT_WINDOW_ACTIVE : EXIT_OK;
+
+  if (session.active) {
+    if (!options.force) return EXIT_WINDOW_ACTIVE;
+    log('--force given — sending anyway.');
+  }
+
+  const weekly = describeWeekly(usage.utilization);
+  if (weekly.percent !== null && weekly.percent >= 100) {
+    log('warning: the weekly limit is exhausted, so this message will likely be rejected.');
+  }
+
+  const binary = claude.found ? claude.path : process.env.CLAUDE_BIN || 'claude';
+  log(`sending "${options.prompt}" to ${options.model} via ${binary}`);
+
+  return sendPrompt(binary, options.prompt, options.model);
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err) => {
+      log(`unexpected error: ${err.message}`);
+      process.exitCode = EXIT_ERROR;
+    },
+  );
+}
+
+module.exports = {
+  DEFAULT_MODEL,
+  DEFAULT_PROMPT,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_WINDOW_ACTIVE,
+  main,
+  parseArgs,
+};

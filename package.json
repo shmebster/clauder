@@ -1,7 +1,7 @@
 {
   "name": "clauder",
   "version": "1.0.0",
-  "description": "A wrapper for Claude Code CLI that monitors usage limits and automatically sends continuation messages to reset them.",
+  "description": "Starts your Claude.ai 5-hour session window on demand: checks whether a window is open and, if not, sends one short message to open it.",
   "main": "src/clauder.js",
   "bin": {
     "clauder": "src/clauder.js"
@@ -15,7 +15,10 @@
     "claude-code",
     "anthropic",
     "usage-limit",
-    "automation"
+    "rate-limit",
+    "session-window",
+    "automation",
+    "cli"
   ],
   "author": "",
   "license": "MIT",

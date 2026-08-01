@@ -65,8 +65,10 @@ describe('claudeDetector', () => {
   });
 
   describe('findClaudeBinary', () => {
-    it('returns null when claude is not present anywhere on PATH', () => {
-      assert.equal(findClaudeBinary(), null);
+    it('returns null when claude is not present in any searched directory', () => {
+      // `dirs` is pinned to the temp dir: PATH isolation alone is not enough,
+      // because the well-known install locations are searched too.
+      assert.equal(findClaudeBinary({ dirs: [tmpDir] }), null);
     });
 
     it('finds claude on PATH when present and executable', { skip: process.platform === 'win32' }, () => {
@@ -104,7 +106,7 @@ describe('claudeDetector', () => {
 
   describe('detectClaude', () => {
     it('reports found=false when claude cannot be located', () => {
-      const result = detectClaude();
+      const result = detectClaude({ dirs: [tmpDir] });
       assert.deepEqual(result, { found: false, path: null, version: null });
     });
 

@@ -1,23 +1,63 @@
 # clauder
 
-A thin wrapper around the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI (`claude`) that automatically handles **usage and rate limits** by detecting limit messages in the output and sending a continuation message so the autonomous session keeps going without manual intervention.
+Start your Claude.ai **5-hour session window** on demand.
+
+Claude subscriptions meter usage in 5-hour windows. A window opens with your first message and
+then runs on a fixed clock, so *when* you send that first message decides when the window — and
+every window after it — resets. `clauder` puts that moment under your control: it checks whether a
+window is currently open and, if not, sends one short message (`hi` to Haiku by default) to open
+one. If a window is already running, it says so and exits without spending anything.
+
+```bash
+$ clauder
+[clauder] usage data live from the usage API
+[clauder] no 5-hour window is running.
+[clauder] sending "hi" to haiku via /Users/you/.local/bin/claude
+Hello! How can I help you today?
+
+$ clauder
+[clauder] usage data live from the usage API
+[clauder] 5-hour window is already running: 3% used, resets at 08:40 PM (in 4h 58m).
+$ echo $?
+10
+```
 
 ---
 
-## How it works
+## How the window state is detected
 
-1. `clauder` automatically detects the installed `claude` CLI — checking `CLAUDE_BIN`, your `PATH`, and common install locations — and prints a short startup banner with the detected binary path, version, and current configuration.
-2. It spawns the `claude` binary and forwards all your CLI arguments to it.
-3. It monitors every line of stdout/stderr for known limit patterns (usage limit, rate limit, overloaded, context window full, etc.).
-4. When a limit is detected it waits for a configurable delay and then writes a continuation message (default: `continue`) to Claude Code's stdin.
-5. The session resumes automatically — no manual interaction needed.
+The `/usage` panel inside Claude Code gets its numbers from `GET /api/oauth/usage`, and clauder
+reads the same endpoint. **That read costs nothing** — no tokens are consumed and, importantly, it
+does not open a window.
+
+Claude.ai only reports a `five_hour` limit while a window is actually open: the `/usage` panel
+renders its "Current session" row conditionally on that field, and Claude Code's statusline schema
+documents it as *"Optional: 5-hour session limit (may be absent)"*. So:
+
+> **no window is running ⟺ `five_hour` is absent, or its `resets_at` has already passed.**
+
+Authentication reuses the OAuth token Claude Code already stored — `CLAUDE_CODE_OAUTH_TOKEN`, then
+`~/.claude/.credentials.json`, then the macOS keychain. clauder only ever *reads* it; it never
+refreshes or rewrites it, since that would race with a running Claude Code process.
+
+If the live request cannot be made (no token, expired token, no network), clauder falls back to the
+snapshot Claude Code caches in `~/.claude.json` under `cachedUsageUtilization` and tells you how old
+it is:
+
+```
+[clauder] usage data from Claude Code's local cache, 4h 52m old (usage request failed with HTTP 401)
+```
+
+Treat that answer as a hint rather than a fact — a window may have opened since the cache was
+written. Sending an extra `hi` into an already-open window is harmless, so clauder proceeds anyway.
 
 ---
 
 ## Requirements
 
-- **Node.js ≥ 18**
-- The `claude` CLI installed and available in `PATH` (or pointed to via `CLAUDE_BIN`).
+- **Node.js ≥ 18** (uses the built-in `fetch`; the project has zero dependencies)
+- The `claude` CLI installed and on `PATH` (or pointed to via `CLAUDE_BIN`)
+- A Claude.ai subscription — API-key-only accounts have no 5-hour window to manage
 
 ---
 
@@ -28,10 +68,10 @@ A thin wrapper around the [Claude Code](https://docs.anthropic.com/en/docs/claud
 npm install -g .
 ```
 
-Or run directly without installing:
+Or run it directly:
 
 ```bash
-node src/clauder.js [claude arguments]
+node src/clauder.js [options] [prompt...]
 ```
 
 ---
@@ -39,56 +79,82 @@ node src/clauder.js [claude arguments]
 ## Usage
 
 ```bash
-# Run just like you would run claude:
+# Open a window if none is running (sends "hi" to Haiku):
 clauder
 
-# Pass any claude arguments:
-clauder --model claude-opus-4-5 "implement the feature described in TASK.md"
+# Just report the state — never sends anything:
+clauder --check
 
-# Non-interactive / headless:
-clauder -p "refactor src/utils.js and add tests"
+# Use your own opening message instead of "hi":
+clauder "summarize TASK.md in one sentence"
+
+# Open the window on a different model:
+clauder --model sonnet
+
+# Send even though a window is already open:
+clauder --force "ping"
 ```
+
+### Options
+
+| Option              | Description |
+|---------------------|-------------|
+| `--check`, `--status` | Report the window state and exit. Never sends anything. |
+| `--model <alias>`   | Model to send the message to. Default `haiku`. Accepts the usual aliases (`haiku`, `sonnet`, `opus`, `fable`) or a full model name. |
+| `--force`           | Send even when a window is already open. |
+| `-h`, `--help`      | Show usage. |
+
+Every argument that is not one of the above is joined with spaces into the prompt. With no prompt,
+clauder sends `hi`.
+
+### Environment variables
+
+| Variable                  | Default | Description |
+|---------------------------|---------|-------------|
+| `CLAUDE_BIN`              | auto-detected | Path to the `claude` binary. Otherwise clauder searches `PATH` and common install locations (`~/.claude/local`, `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`). |
+| `CLAUDER_MODEL`           | `haiku` | Default model, overridden by `--model`. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | OAuth token to use instead of the credentials file or keychain. Generate one with `claude setup-token`. |
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0`  | Message sent — or, with `--check`, no window is running. |
+| `10` | A 5-hour window is already open; nothing was sent. |
+| `1`  | Error: `claude` not found, no usage data available, or no subscription limits on the account. |
 
 ---
 
-## Configuration
+## Scheduling
 
-| Environment variable    | Default      | Description |
-|-------------------------|--------------|-------------|
-| `CLAUDE_BIN`            | auto-detected (falls back to `claude`) | Path to the `claude` binary. If unset, clauder searches `PATH` and common install locations automatically. |
-| `CLAUDER_CONTINUATION`  | `continue`   | Message written to stdin when a limit is detected. |
-| `CLAUDER_EXTRA_WAIT_MS` | `0`          | Extra milliseconds to add on top of the per-limit default wait. |
+The exit codes make clauder easy to drive from cron. To make sure a window is open every weekday at
+08:00 — so it resets predictably at 13:00 — and stay quiet when one already is:
 
-### Automatic claude detection
+```cron
+0 8 * * 1-5 /usr/local/bin/clauder >> ~/.clauder.log 2>&1
+```
 
-On every run, `clauder` looks for the installed `claude` CLI in this order:
-
-1. `CLAUDE_BIN`, if it is set to a path.
-2. The directories listed in your `PATH`.
-3. Common install locations (`~/.claude/local`, `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`).
-
-If found, it prints the detected binary path and version (via `claude --version`) along with the current configuration before starting the session. If it can't be found, a warning is printed and clauder still attempts to run `claude` from `PATH` as a fallback.
-
-### Example
+To only warm up when nothing is running, and do something else otherwise:
 
 ```bash
-# Use a custom binary location, wait an extra 30 s, and send a custom message:
-CLAUDE_BIN=/usr/local/bin/claude \
-CLAUDER_EXTRA_WAIT_MS=30000 \
-CLAUDER_CONTINUATION="please continue" \
-clauder -p "migrate the database schema"
+if clauder --check; then
+  clauder
+else
+  echo "window already open, leaving it alone"
+fi
 ```
 
 ---
 
-## Detected limit patterns
+## Notes and caveats
 
-| Type      | Example message                          | Default wait |
-|-----------|------------------------------------------|--------------|
-| `usage`   | `Claude AI usage limit reached`          | 5 s          |
-| `rate`    | `rate limit exceeded` / `Too many requests` | 60 s      |
-| `overload`| `server is overloaded`                   | 30 s         |
-| `context` | `context window limit exceeded`          | 2 s          |
+- `/api/oauth/usage` is Claude Code's own internal endpoint, not a published API. It can change
+  without notice, which is why every failure degrades to the local cache instead of erroring out.
+- On macOS, the first keychain read may show a *"security wants to access your keychain"* dialog.
+  Allow it once, or sidestep the keychain entirely with
+  `export CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token)`.
+- Messages are sent with `--no-session-persistence`, so warm-up pings do not clutter your
+  `claude --resume` history.
 
 ---
 
