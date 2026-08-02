@@ -150,6 +150,39 @@ function describeSource(usage, now) {
 }
 
 /**
+ * Whether a live-usage failure looks like an expired access token — the one
+ * case `claude auth status` can actually fix, since answering "am I logged
+ * in" requires it to silently refresh via the stored refresh token first.
+ * Anything else (a 429, a network outage) would just fail the same way
+ * again, so there is no point retrying those.
+ *
+ * @param {string | null} error
+ * @returns {boolean}
+ */
+function looksLikeExpiredToken(error) {
+  return typeof error === 'string' && /HTTP 401/.test(error);
+}
+
+/**
+ * Runs `claude auth status` purely to trigger its side effect: on a stale
+ * access token, Claude Code refreshes it via the refresh token and rewrites
+ * the keychain/credentials file before answering. clauder never does this
+ * refresh itself — see credentials.js — so this delegates the write to the
+ * one process that owns it, sidestepping the race with a running Claude Code
+ * session. It sends no prompt, so it does not touch the 5-hour window.
+ *
+ * @param {string} binary
+ * @returns {Promise<void>}
+ */
+function refreshTokenViaClaude(binary) {
+  return new Promise((resolve) => {
+    const child = spawn(binary, ['auth', 'status'], { stdio: 'ignore', env: process.env });
+    child.on('error', () => resolve());
+    child.on('close', () => resolve());
+  });
+}
+
+/**
  * Sends the prompt through the claude CLI, which opens the 5-hour window.
  *
  * @param {string} binary
@@ -196,7 +229,14 @@ async function main(argv) {
     return EXIT_ERROR;
   }
 
-  const usage = await getUsage();
+  let usage = await getUsage();
+
+  if (!usage.utilization && claude.found && looksLikeExpiredToken(usage.error)) {
+    log('access token looks expired — asking claude to refresh it, then retrying...');
+    await refreshTokenViaClaude(claude.path);
+    usage = await getUsage();
+  }
+
   if (!usage.utilization) {
     log(`could not determine usage state: ${usage.error}`);
     log(`no local cache to fall back on either (${configFilePath()}).`);
@@ -264,6 +304,7 @@ module.exports = {
   EXIT_ERROR,
   EXIT_OK,
   EXIT_WINDOW_ACTIVE,
+  looksLikeExpiredToken,
   main,
   parseArgs,
 };

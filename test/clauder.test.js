@@ -3,7 +3,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { DEFAULT_MODEL, DEFAULT_PROMPT, parseArgs } = require('../src/clauder');
+const { DEFAULT_MODEL, DEFAULT_PROMPT, looksLikeExpiredToken, parseArgs } = require('../src/clauder');
 
 describe('parseArgs', () => {
   const env = {};
@@ -53,5 +53,31 @@ describe('parseArgs', () => {
 
   it('lets --model override CLAUDER_MODEL', () => {
     assert.equal(parseArgs(['--model', 'opus'], { CLAUDER_MODEL: 'fable' }).model, 'opus');
+  });
+});
+
+describe('looksLikeExpiredToken', () => {
+  it('is true for a bare 401', () => {
+    assert.equal(looksLikeExpiredToken('usage request failed with HTTP 401'), true);
+  });
+
+  it('is true for a 401 with body detail', () => {
+    assert.equal(
+      looksLikeExpiredToken('usage request failed with HTTP 401: {"error":"invalid_token"}'),
+      true,
+    );
+  });
+
+  it('is false for a 429 — retrying would just hit the same rate limit again', () => {
+    assert.equal(
+      looksLikeExpiredToken('usage request failed with HTTP 429: retry after 634s'),
+      false,
+    );
+  });
+
+  it('is false for a network error and for no credentials at all', () => {
+    assert.equal(looksLikeExpiredToken('fetch failed (ENOTFOUND)'), false);
+    assert.equal(looksLikeExpiredToken('no OAuth credentials found'), false);
+    assert.equal(looksLikeExpiredToken(null), false);
   });
 });
