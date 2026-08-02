@@ -53,10 +53,17 @@ async function fetchUsage(token) {
 
   if (!response.ok) {
     // The body carries the actual reason — an expired token, a revoked one and
-    // a wrong beta header all come back as a bare 401 otherwise.
+    // a wrong beta header all come back as a bare 401 otherwise. On a 429,
+    // retry-after tells the caller exactly when it's safe to try again,
+    // which matters for a cron job that would otherwise keep hammering it.
     const detail = (await response.text().catch(() => '')).trim().slice(0, 200);
+    const retryAfter = response.headers.get('retry-after');
+    const parts = [
+      retryAfter ? `retry after ${retryAfter}s` : null,
+      detail || null,
+    ].filter(Boolean);
     throw new Error(
-      `usage request failed with HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+      `usage request failed with HTTP ${response.status}${parts.length ? `: ${parts.join(', ')}` : ''}`,
     );
   }
 

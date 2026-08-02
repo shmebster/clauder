@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { getUsage, readCachedUsage } = require('../src/usage');
+const { fetchUsage, getUsage, readCachedUsage } = require('../src/usage');
 
 let tmpDir;
 
@@ -63,6 +63,34 @@ describe('usage', () => {
         cachedUsageUtilization: { utilization: SAMPLE_UTILIZATION },
       });
       assert.equal(readCachedUsage(filePath).fetchedAtMs, null);
+    });
+  });
+
+  describe('fetchUsage', () => {
+    let originalFetch;
+
+    beforeEach(() => {
+      originalFetch = global.fetch;
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it('includes retry-after in the error on a 429', async () => {
+      global.fetch = async () =>
+        new Response('{"type":"error","error":{"message":"rate limited"}}', {
+          status: 429,
+          headers: { 'retry-after': '634' },
+        });
+
+      await assert.rejects(fetchUsage('token'), /retry after 634s.*rate limited/s);
+    });
+
+    it('reports a bare status when there is no retry-after or body', async () => {
+      global.fetch = async () => new Response('', { status: 401 });
+
+      await assert.rejects(fetchUsage('token'), /^Error: usage request failed with HTTP 401$/);
     });
   });
 
