@@ -104,14 +104,43 @@ describe('usage', () => {
       assert.match(result.error, /no OAuth credentials/);
     });
 
-    it('returns null when neither source yields data', async () => {
+    it('reports the reason when neither source yields data', async () => {
       const result = await getUsage({
         getToken: () => null,
         fetchLive: async () => assert.fail('should not fetch without a token'),
         readCache: () => null,
       });
 
-      assert.equal(result, null);
+      assert.equal(result.utilization, null);
+      assert.equal(result.source, 'none');
+      assert.match(result.error, /no OAuth credentials/);
+    });
+
+    it('keeps the live failure reason when the cache is empty', async () => {
+      const result = await getUsage({
+        getToken: () => 'token',
+        fetchLive: async () => {
+          throw new Error('usage request failed with HTTP 401: {"error":"revoked"}');
+        },
+        readCache: () => null,
+      });
+
+      assert.equal(result.utilization, null);
+      assert.match(result.error, /401.*revoked/);
+    });
+
+    it('surfaces the network cause fetch hides behind "fetch failed"', async () => {
+      const result = await getUsage({
+        getToken: () => 'token',
+        fetchLive: async () => {
+          throw Object.assign(new TypeError('fetch failed'), {
+            cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }),
+          });
+        },
+        readCache: () => null,
+      });
+
+      assert.match(result.error, /fetch failed \(ENOTFOUND\)/);
     });
   });
 });

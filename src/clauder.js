@@ -28,7 +28,7 @@
 
 const { spawn } = require('child_process');
 const { detectClaude } = require('./claudeDetector');
-const { getUsage } = require('./usage');
+const { configFilePath, getUsage } = require('./usage');
 const {
   describeSession,
   describeWeekly,
@@ -197,9 +197,13 @@ async function main(argv) {
   }
 
   const usage = await getUsage();
-  if (!usage) {
-    log('could not determine usage state: no live data and no local cache.');
-    log('Log in with `claude` first, or set CLAUDE_CODE_OAUTH_TOKEN.');
+  if (!usage.utilization) {
+    log(`could not determine usage state: ${usage.error}`);
+    log(`no local cache to fall back on either (${configFilePath()}).`);
+    log(
+      'Fix: run `claude` once to refresh the stored token, or set ' +
+        'CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token).',
+    );
     return EXIT_ERROR;
   }
 

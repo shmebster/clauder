@@ -52,7 +52,12 @@ async function fetchUsage(token) {
   });
 
   if (!response.ok) {
-    throw new Error(`usage request failed with HTTP ${response.status}`);
+    // The body carries the actual reason — an expired token, a revoked one and
+    // a wrong beta header all come back as a bare 401 otherwise.
+    const detail = (await response.text().catch(() => '')).trim().slice(0, 200);
+    throw new Error(
+      `usage request failed with HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+    );
   }
 
   const body = await response.json();
@@ -84,14 +89,32 @@ function readCachedUsage(filePath = configFilePath()) {
 }
 
 /**
+ * Renders why a live request failed. `fetch` reports every network-level
+ * problem as a bare "fetch failed" and hides DNS/connect/TLS detail in
+ * `cause`, which is exactly the detail needed to tell a bad token apart from a
+ * host that cannot reach the API at all.
+ *
+ * @param {Error} err
+ * @returns {string}
+ */
+function describeFetchError(err) {
+  const code = err?.cause?.code;
+  return code ? `${err.message} (${code})` : err.message;
+}
+
+/**
  * Resolves the usage snapshot, preferring live data and falling back to the
  * local cache.
+ *
+ * When neither source yields anything, the result still carries `error` with
+ * the reason the live request failed — returning a bare null would throw away
+ * the only information that makes the failure diagnosable.
  *
  * @param {object} [deps] - Injection seams for tests.
  * @param {() => string | null} [deps.getToken]
  * @param {(token: string) => Promise<object>} [deps.fetchLive]
  * @param {() => ({ utilization: object, fetchedAtMs: number } | null)} [deps.readCache]
- * @returns {Promise<{ utilization: object, source: 'api' | 'cache', fetchedAtMs: number | null, error: string | null } | null>}
+ * @returns {Promise<{ utilization: object | null, source: 'api' | 'cache' | 'none', fetchedAtMs: number | null, error: string | null }>}
  */
 async function getUsage({
   getToken = readAccessToken,
@@ -106,7 +129,7 @@ async function getUsage({
       const utilization = await fetchLive(token);
       return { utilization, source: 'api', fetchedAtMs: Date.now(), error: null };
     } catch (err) {
-      error = err.message;
+      error = describeFetchError(err);
     }
   } else {
     error = 'no OAuth credentials found';
@@ -117,7 +140,7 @@ async function getUsage({
     return { ...cached, source: 'cache', error };
   }
 
-  return null;
+  return { utilization: null, source: 'none', fetchedAtMs: null, error };
 }
 
 module.exports = {
@@ -125,6 +148,7 @@ module.exports = {
   REQUEST_TIMEOUT_MS,
   USAGE_URL,
   configFilePath,
+  describeFetchError,
   fetchUsage,
   getUsage,
   readCachedUsage,
