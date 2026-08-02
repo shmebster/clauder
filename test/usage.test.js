@@ -6,7 +6,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { fetchUsage, getUsage, readCachedUsage } = require('../src/usage');
+const {
+  fetchUsage,
+  getUsage,
+  readCachedUsage,
+  readRateLimitState,
+  writeRateLimitState,
+} = require('../src/usage');
+
+const noRateLimit = () => null;
 
 let tmpDir;
 
@@ -87,6 +95,18 @@ describe('usage', () => {
       await assert.rejects(fetchUsage('token'), /retry after 634s.*rate limited/s);
     });
 
+    it('attaches retryAfterMs to the error so getUsage can persist it', async () => {
+      global.fetch = async () =>
+        new Response('', { status: 429, headers: { 'retry-after': '634' } });
+
+      try {
+        await fetchUsage('token');
+        assert.fail('expected fetchUsage to throw');
+      } catch (err) {
+        assert.equal(err.retryAfterMs, 634_000);
+      }
+    });
+
     it('reports a bare status when there is no retry-after or body', async () => {
       global.fetch = async () => new Response('', { status: 401 });
 
@@ -100,6 +120,7 @@ describe('usage', () => {
         getToken: () => 'token',
         fetchLive: async () => SAMPLE_UTILIZATION,
         readCache: () => assert.fail('cache should not be consulted'),
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.equal(result.source, 'api');
@@ -114,6 +135,7 @@ describe('usage', () => {
           throw new Error('usage request failed with HTTP 401');
         },
         readCache: () => ({ utilization: SAMPLE_UTILIZATION, fetchedAtMs: 1785571841101 }),
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.equal(result.source, 'cache');
@@ -126,6 +148,7 @@ describe('usage', () => {
         getToken: () => null,
         fetchLive: async () => assert.fail('should not fetch without a token'),
         readCache: () => ({ utilization: SAMPLE_UTILIZATION, fetchedAtMs: 1 }),
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.equal(result.source, 'cache');
@@ -137,6 +160,7 @@ describe('usage', () => {
         getToken: () => null,
         fetchLive: async () => assert.fail('should not fetch without a token'),
         readCache: () => null,
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.equal(result.utilization, null);
@@ -151,6 +175,7 @@ describe('usage', () => {
           throw new Error('usage request failed with HTTP 401: {"error":"revoked"}');
         },
         readCache: () => null,
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.equal(result.utilization, null);
@@ -166,9 +191,75 @@ describe('usage', () => {
           });
         },
         readCache: () => null,
+        getRateLimitUntil: noRateLimit,
       });
 
       assert.match(result.error, /fetch failed \(ENOTFOUND\)/);
+    });
+
+    it('skips the live request while a recorded rate limit is still active', async () => {
+      const result = await getUsage({
+        fetchLive: async () => assert.fail('should not fetch while rate-limited'),
+        getToken: () => assert.fail('should not even resolve a token'),
+        readCache: () => null,
+        getRateLimitUntil: () => 1_000_000,
+        now: 500_000,
+      });
+
+      assert.equal(result.utilization, null);
+      assert.match(result.error, /rate-limited until/);
+    });
+
+    it('hits the live endpoint again once the recorded rate limit has passed', async () => {
+      const result = await getUsage({
+        getToken: () => 'token',
+        fetchLive: async () => SAMPLE_UTILIZATION,
+        readCache: () => assert.fail('cache should not be consulted'),
+        getRateLimitUntil: () => 1_000_000,
+        now: 1_500_000,
+      });
+
+      assert.equal(result.source, 'api');
+    });
+
+    it('persists the retry-after window when the live request comes back 429', async () => {
+      let persisted = null;
+      const result = await getUsage({
+        getToken: () => 'token',
+        fetchLive: async () => {
+          throw Object.assign(new Error('usage request failed with HTTP 429: retry after 634s'), {
+            retryAfterMs: 634_000,
+          });
+        },
+        readCache: () => null,
+        getRateLimitUntil: noRateLimit,
+        setRateLimitUntil: (untilMs) => {
+          persisted = untilMs;
+        },
+      });
+
+      assert.match(result.error, /429/);
+      assert.ok(persisted !== null && persisted >= Date.now() + 634_000 - 1000);
+    });
+  });
+
+  describe('rate-limit state file', () => {
+    function statePath() {
+      return path.join(tmpDir, 'ratelimit.json');
+    }
+
+    it('returns null when no state file exists', () => {
+      assert.equal(readRateLimitState(statePath()), null);
+    });
+
+    it('returns null for malformed JSON', () => {
+      fs.writeFileSync(statePath(), '{ not json');
+      assert.equal(readRateLimitState(statePath()), null);
+    });
+
+    it('round-trips a written cooldown', () => {
+      writeRateLimitState(1_785_700_000_000, statePath());
+      assert.equal(readRateLimitState(statePath()), 1_785_700_000_000);
     });
   });
 });

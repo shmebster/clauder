@@ -3,7 +3,13 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { DEFAULT_MODEL, DEFAULT_PROMPT, looksLikeExpiredToken, parseArgs } = require('../src/clauder');
+const {
+  DEFAULT_MODEL,
+  DEFAULT_PROMPT,
+  isRateLimited,
+  looksLikeExpiredToken,
+  parseArgs,
+} = require('../src/clauder');
 
 describe('parseArgs', () => {
   const env = {};
@@ -79,5 +85,24 @@ describe('looksLikeExpiredToken', () => {
     assert.equal(looksLikeExpiredToken('fetch failed (ENOTFOUND)'), false);
     assert.equal(looksLikeExpiredToken('no OAuth credentials found'), false);
     assert.equal(looksLikeExpiredToken(null), false);
+  });
+});
+
+describe('isRateLimited', () => {
+  it('is true for a 429', () => {
+    assert.equal(isRateLimited('usage request failed with HTTP 429: retry after 634s'), true);
+  });
+
+  it('is true for the persisted rate-limit-skip message', () => {
+    assert.equal(
+      isRateLimited('rate-limited until 2026-08-02T19:45:02.000Z — skipping the live check'),
+      true,
+    );
+  });
+
+  it('is false for a 401 or a network error', () => {
+    assert.equal(isRateLimited('usage request failed with HTTP 401'), false);
+    assert.equal(isRateLimited('fetch failed (ENOTFOUND)'), false);
+    assert.equal(isRateLimited(null), false);
   });
 });

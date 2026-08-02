@@ -150,11 +150,9 @@ function describeSource(usage, now) {
 }
 
 /**
- * Whether a live-usage failure looks like an expired access token — the one
- * case `claude auth status` can actually fix, since answering "am I logged
- * in" requires it to silently refresh via the stored refresh token first.
- * Anything else (a 429, a network outage) would just fail the same way
- * again, so there is no point retrying those.
+ * Whether a live-usage failure looks like an expired access token, as
+ * opposed to rate-limiting or a network outage — used only to pick the right
+ * hint text, since none of these are things clauder can fix by itself.
  *
  * @param {string | null} error
  * @returns {boolean}
@@ -164,22 +162,15 @@ function looksLikeExpiredToken(error) {
 }
 
 /**
- * Runs `claude auth status` purely to trigger its side effect: on a stale
- * access token, Claude Code refreshes it via the refresh token and rewrites
- * the keychain/credentials file before answering. clauder never does this
- * refresh itself — see credentials.js — so this delegates the write to the
- * one process that owns it, sidestepping the race with a running Claude Code
- * session. It sends no prompt, so it does not touch the 5-hour window.
+ * Whether the failure is clauder's own recorded rate-limit cooldown (see
+ * usage.js) rather than a fresh request — there is nothing to "fix" here
+ * except waiting, so it gets its own hint instead of the generic one.
  *
- * @param {string} binary
- * @returns {Promise<void>}
+ * @param {string | null} error
+ * @returns {boolean}
  */
-function refreshTokenViaClaude(binary) {
-  return new Promise((resolve) => {
-    const child = spawn(binary, ['auth', 'status'], { stdio: 'ignore', env: process.env });
-    child.on('error', () => resolve());
-    child.on('close', () => resolve());
-  });
+function isRateLimited(error) {
+  return typeof error === 'string' && /rate-limited until|HTTP 429/.test(error);
 }
 
 /**
@@ -229,21 +220,27 @@ async function main(argv) {
     return EXIT_ERROR;
   }
 
-  let usage = await getUsage();
-
-  if (!usage.utilization && claude.found && looksLikeExpiredToken(usage.error)) {
-    log('access token looks expired — asking claude to refresh it, then retrying...');
-    await refreshTokenViaClaude(claude.path);
-    usage = await getUsage();
-  }
+  const usingTokenOverride = Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN);
+  const usage = await getUsage();
 
   if (!usage.utilization) {
     log(`could not determine usage state: ${usage.error}`);
     log(`no local cache to fall back on either (${configFilePath()}).`);
-    log(
-      'Fix: run `claude` once to refresh the stored token, or set ' +
-        'CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token).',
-    );
+    if (isRateLimited(usage.error)) {
+      log('Nothing to fix here — just wait it out; hammering the endpoint again only prolongs it.');
+    } else if (usingTokenOverride) {
+      log(
+        'CLAUDE_CODE_OAUTH_TOKEN is set but was rejected — generate a fresh long-lived one ' +
+          'with `claude setup-token` and replace it.',
+      );
+    } else if (looksLikeExpiredToken(usage.error)) {
+      log('Fix: run `claude` once (any real command) to refresh the stored token.');
+    } else {
+      log(
+        'Fix: run `claude` once to refresh the stored token, or set ' +
+          'CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token).',
+      );
+    }
     return EXIT_ERROR;
   }
 
@@ -304,6 +301,7 @@ module.exports = {
   EXIT_ERROR,
   EXIT_OK,
   EXIT_WINDOW_ACTIVE,
+  isRateLimited,
   looksLikeExpiredToken,
   main,
   parseArgs,
