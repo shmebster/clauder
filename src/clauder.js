@@ -226,12 +226,28 @@ async function main(argv) {
   if (!usage.utilization) {
     log(`could not determine usage state: ${usage.error}`);
     log(`no local cache to fall back on either (${configFilePath()}).`);
+
+    // An expired access token is the one failure a real claude invocation
+    // fixes as a side effect (verified: claude auth status does NOT refresh
+    // it, but a genuine API call does, via the stored refresh token). Since
+    // we can't tell whether a window is open either way, send anyway — same
+    // harmless-worst-case reasoning the README already applies when the
+    // cache is stale. --check must never send, and there's nothing to send
+    // with if claude wasn't found.
+    if (looksLikeExpiredToken(usage.error) && !options.check && claude.found && !usingTokenOverride) {
+      log('cannot tell whether a window is open — sending anyway, since only a real request refreshes the token.');
+      const binary = claude.path;
+      log(`sending "${options.prompt}" to ${options.model} via ${binary}`);
+      return sendPrompt(binary, options.prompt, options.model);
+    }
+
     if (isRateLimited(usage.error)) {
       log('Nothing to fix here — just wait it out; hammering the endpoint again only prolongs it.');
     } else if (usingTokenOverride) {
       log(
-        'CLAUDE_CODE_OAUTH_TOKEN is set but was rejected — generate a fresh long-lived one ' +
-          'with `claude setup-token` and replace it.',
+        'CLAUDE_CODE_OAUTH_TOKEN is set but was rejected — if it came from `claude setup-token`, ' +
+          'it often lacks the `user:profile` scope this check needs and may never work here. ' +
+          'Unset it to fall back to the file-based session, or mint one with full scopes.',
       );
     } else if (looksLikeExpiredToken(usage.error)) {
       log('Fix: run `claude` once (any real command) to refresh the stored token.');
